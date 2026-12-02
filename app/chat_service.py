@@ -265,19 +265,36 @@ class ChatService:
         event_ids: list[int] = []
         thinking = {"chars": 0, "first_ms": None, "last_ms": None}
         thinking_sent_ms = -THINKING_SSE_INTERVAL_MS
+        # 사고 원문. 화면의 '사고 과정'에 실시간으로 보내고 답변과 함께 저장한다(내용을 주는 제공사만)
+        thought_parts: list[str] = []
+        thought_pending: list[str] = []
 
-        def note_thinking(chars: int, first_ms: int | None = None) -> int:
+        def note_thinking(text: str, first_ms: int | None = None) -> int:
             now = _ms(started)
             if thinking["first_ms"] is None:
                 thinking["first_ms"] = first_ms if first_ms is not None else now
             thinking["last_ms"] = now
-            thinking["chars"] += chars
+            thinking["chars"] += len(text)
+            if text:
+                thought_parts.append(text)
+                thought_pending.append(text)
             return now
 
-        def thinking_meta() -> dict | None:
+        def thinking_meta(with_text: bool = True) -> dict | None:
             if thinking["first_ms"] is None:
                 return None
-            return {"chars": thinking["chars"], "ms": thinking["last_ms"] - thinking["first_ms"]}
+            data = {"chars": thinking["chars"], "ms": thinking["last_ms"] - thinking["first_ms"]}
+            if with_text and thought_parts:
+                data["text"] = "".join(thought_parts)
+            return data
+
+        def thinking_delta() -> str | None:
+            """아직 화면에 보내지 않은 사고 조각을 SSE로 보낸다."""
+            if thinking["first_ms"] is None:
+                return None
+            data = {**thinking_meta(with_text=False), "delta": "".join(thought_pending)}
+            thought_pending.clear()
+            return sse("thinking", data)
 
         def show(text: str) -> str | None:
             nonlocal first_visible
@@ -322,13 +339,14 @@ class ChatService:
             async with aclosing(provider.stream(req)) as events:
                 async for event in events:
                     if event.type == "thinking":
-                        now = note_thinking(len(event.text))
+                        now = note_thinking(event.text)
                         if now - thinking_sent_ms >= THINKING_SSE_INTERVAL_MS:
                             thinking_sent_ms = now
-                            yield sse("thinking", thinking_meta())
+                            yield thinking_delta()
                     elif event.type == "reset":
                         # 답변으로 받은 글이 사실 사고였다. 받은 만큼 지우고 답변을 처음부터 다시 받는다.
-                        note_thinking(len("".join(raw_parts)), first_ms=ttft)
+                        note_thinking("".join(raw_parts), first_ms=ttft)
+                        thought_pending.clear()  # reset 이벤트가 사고 전문을 함께 보낸다
                         raw_parts.clear()
                         shown_parts.clear()
                         ttft = first_visible = None
@@ -336,6 +354,8 @@ class ChatService:
                             gate = moderation.SentenceGate(moderation.RULES.check)
                         yield sse("reset", thinking_meta())
                     elif event.type == "text":
+                        if thought_pending:  # 답변이 시작되기 전에 남은 사고 조각을 마저 보낸다
+                            yield thinking_delta()
                         if ttft is None:
                             ttft = _ms(started)
                         raw_parts.append(event.text)
@@ -352,6 +372,8 @@ class ChatService:
                             yield out
                     elif event.type == "done":
                         usage, finish, detail = event.usage, event.finish_reason, event.detail
+            if thought_pending:
+                yield thinking_delta()
             if gate is not None and retracted is None:
                 released, flag = gate.flush()
                 if flag:

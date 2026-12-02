@@ -10,11 +10,35 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-ROOT = Path(__file__).resolve().parent.parent
+# exe(PyInstaller)로 실행하면 묶어 둔 파일은 임시 폴더(_MEIPASS)에 풀리고, 사용자가 고치는 파일(.env, data,
+# prompts, moderation_rules.json, pricing.json)은 exe 옆에 둔다. 소스로 실행하면 둘 다 저장소 폴더다.
+FROZEN = bool(getattr(sys, "frozen", False))
+BUNDLE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
+
+
+def _seed_user_files() -> None:
+    """exe를 처음 켤 때 고쳐 쓸 파일을 exe 옆에 복사해 둔다. 이미 있으면 건드리지 않는다."""
+    for name in ("prompts", "moderation_rules.json", "pricing.example.json", ".env.example"):
+        source, target = BUNDLE / name, ROOT / name
+        if target.exists() or not source.exists():
+            continue
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copy2(source, target)
+    if not (ROOT / ".env").exists() and (BUNDLE / ".env.example").exists():
+        shutil.copy2(BUNDLE / ".env.example", ROOT / ".env")
+
+
+if FROZEN:
+    _seed_user_files()
 load_dotenv(ROOT / ".env", encoding="utf-8")
 
 
@@ -60,8 +84,8 @@ def env_bool(name: str, default: bool) -> bool:
 DATA_DIR = Path(env("DATA_DIR", str(ROOT / "data")))
 DB_PATH = Path(env("DB_PATH", str(DATA_DIR / "lab.sqlite3")))
 PROMPTS_DIR = ROOT / "prompts"
-CHARACTERS_DIR = ROOT / "characters"
-STATIC_DIR = ROOT / "static"
+CHARACTERS_DIR = BUNDLE / "characters"  # 처음 실행할 때 넣는 샘플이라 고쳐 쓸 일이 없다
+STATIC_DIR = BUNDLE / "static"
 RULES_PATH = ROOT / "moderation_rules.json"
 PRICING_OVERRIDE_PATH = ROOT / "pricing.json"
 

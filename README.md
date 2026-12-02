@@ -34,6 +34,16 @@ cp .env.example .env
 .venv/bin/python run.py
 ```
 
+**exe로 실행 (Windows)**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1
+.\charchat-lab.exe
+```
+
+빌드하면 저장소 폴더에 `charchat-lab.exe`가 생겨요. 더블클릭하면 서버가 켜지고 브라우저가 열려요. 콘솔 창을 닫으면 서버가 꺼지고, 이미 켜져 있을 때 다시 누르면 브라우저만 열어요.
+exe는 옆에 있는 `.env`, `data/`, `prompts/`, `moderation_rules.json`을 그대로 써서 소스로 실행할 때와 데이터를 같이 써요. exe만 다른 폴더로 옮기면 처음 켤 때 그 폴더에 이 파일들을 새로 만들어요.
+
 브라우저에서 <http://127.0.0.1:8000> 을 열어요. 처음 실행하면 샘플 캐릭터 둘(고서점 주인 '하람', 정거장 정비 로봇 '에코')이 들어가 있어요.
 데이터는 `data/lab.sqlite3`에 저장돼요. 처음부터 다시 하고 싶으면 서버를 끄고 이 파일을 지우면 돼요.
 
@@ -60,6 +70,28 @@ cp .env.example .env
 - **Ollama의 `/v1`** 은 temperature·top_p를 안 보내면 모델 기본값 대신 1.0을 써요. `ollama show 모델이름 --parameters`로 기본값을 보고 `OPENAI_COMPAT_TOP_P`로 맞춰 보내세요. 다만 qwen3.5에서 `top_p`·`presence_penalty`를 Modelfile 값으로 맞춰 보내 봤을 때 한자 섞임은 줄지 않았어요(실험 8).
 - 사고는 서버가 따로 보내면(Ollama의 `reasoning`, vLLM·LM Studio의 `reasoning_content`) 그 필드로 받고, 본문에 `<think>…</think>`로 섞여 오면 걸러서 숨겨요. 여는 태그 없이 `</think>`만 오면 그 앞을 사고로 보고 화면에서 지워요.
 - Ollama의 컨텍스트 길이(`ollama ps`의 CONTEXT 열)가 입력 예산 + 최대 출력보다 작으면 프롬프트 앞부분이 오류 없이 잘려요. 반대로 너무 크면 VRAM을 많이 차지하니 `OLLAMA_CONTEXT_LENGTH`로 맞추세요. 기본값은 모델 최대치(qwen3.5는 262,144)라서, 8GB GPU에서 qwen3.5:4b는 14.3GB 중 5.4GB만 VRAM에 올라가고 나머지는 시스템 메모리로 밀려나요. 8,192로 줄이면 3.4GB로 모두 올라가서 프롬프트 처리가 약 2.4배, 생성이 약 1.9배 빨라졌어요. 2b는 VRAM만 5.8GB에서 2.5GB로 줄고 속도는 같았어요.
+
+## 사고 과정 보기
+
+캐릭터(페르소나)를 입은 모델이 답하기 전에 무엇을 생각했는지 답변 위의 **사고 과정** 칸에서 봐요.
+생각하는 동안에는 칸이 펼쳐진 채로 사고가 실시간으로 흘러나오고, 답변과 함께 저장되어 대화를 다시 열어도 그대로 보여요. 머리의 **사고 과정 접기/펼치기**로 모든 칸을 한꺼번에 접거나 펼 수 있어요.
+
+| 제공사 | 보이는 내용 |
+|---|---|
+| 로컬 (Ollama 등) | 모델이 쓴 사고 원문 전체. 이 용도에 가장 잘 맞아요 |
+| Claude | API가 돌려주는 사고 내용(원문이 아니라 요약일 수 있어요) |
+| Gemini | 사고 요약(`include_thoughts`로 받아요) |
+| mock | `/think`로 흉내 낸 사고 |
+
+로컬 모델로 보려면 `.env`를 이렇게 두세요. 설정 화면의 **모델** 칸은 Ollama에 설치된 모델을 목록으로 보여 줘서 바로 바꿔 볼 수 있어요.
+
+```
+PROVIDER=openai_compat
+OPENAI_COMPAT_BASE_URL=http://localhost:11434/v1
+OPENAI_COMPAT_MODEL=qwen3.8:27b
+# OPENAI_COMPAT_REASONING_EFFORT는 비워 두세요(none이면 사고를 꺼요)
+MAX_OUTPUT_TOKENS=8192   # Ollama는 사고 토큰도 최대 출력에 넣어서, 작으면 사고만 하다 답이 잘려요
+```
 
 ## 화면
 

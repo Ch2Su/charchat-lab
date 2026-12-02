@@ -367,7 +367,9 @@ def test_gemini_option_overrides(fake_server, monkeypatch):
     monkeypatch.setattr(config, "GEMINI_BASE_URL", fake_server)
     monkeypatch.setattr(config, "GEMINI_THINKING_LEVEL", "low")
     provider = GeminiProvider()
-    assert provider.render(request(options={"thinking_level": "high"}))["config"]["thinking_config"] == {"thinking_level": "high"}
-    assert "thinking_config" not in provider.render(request(options={"thinking_level": None}))["config"]
+    assert provider.render(request(options={"thinking_level": "high"}))["config"]["thinking_config"] == {
+        "thinking_level": "high", "include_thoughts": True}
+    # 수준을 보내지 않아도 사고 요약은 받는다
+    assert provider.render(request(options={"thinking_level": None}))["config"]["thinking_config"] == {"include_thoughts": True}
     assert provider.options({"thinking_level": "minimal"})["thinking_level"] == "minimal"
     assert provider.options()["thinking_level"] == "low"
