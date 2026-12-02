@@ -180,6 +180,35 @@ li:not(.active) > .list-item:hover { background: var(--surface-2); }
 .msg-tools .metric b { color: var(--ink); font-weight: 600; }
 .sib { display: inline-flex; align-items: center; gap: 2px; font-variant-numeric: tabular-nums; }
 .flag { color: var(--danger); font-weight: 600; }
+/* ── 사고 과정 ─────────────────────────── */
+.thought {
+  margin: 2px 0 10px; border: 1px solid var(--line); border-left: 3px solid var(--seg-summary);
+  border-radius: 8px; background: var(--surface);
+}
+.thought summary {
+  display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+  font-size: 12.5px; color: var(--muted); cursor: pointer; list-style: none; user-select: none;
+}
+.thought summary::-webkit-details-marker { display: none; }
+.thought summary::before {
+  content: ""; width: 6px; height: 6px; flex: none;
+  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg); transition: transform .15s ease;
+}
+.thought[open] summary::before { transform: rotate(45deg); }
+.thought summary:hover { color: var(--ink); }
+.thought-label { font-weight: 700; color: var(--seg-summary); }
+.thought-stat { font-variant-numeric: tabular-nums; }
+.thought.live .thought-label::after { content: " …"; animation: blink 1.2s steps(1) infinite; }
+.thought-body {
+  max-height: 340px; overflow-y: auto; padding: 4px 14px 12px;
+  font-size: 13.5px; line-height: 1.7; color: var(--muted);
+  white-space: pre-wrap; overflow-wrap: anywhere; border-top: 1px dashed var(--line);
+}
+.thought-body.empty { font-style: italic; }
+#btn-thoughts[aria-pressed="true"] { border-color: var(--seg-summary); color: var(--seg-summary); }
+@media (prefers-reduced-motion: reduce) { .thought.live .thought-label::after { animation: none; } }
+
 .cursor::after { content: "▍"; color: var(--accent); animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .cursor::after { animation: none; } }

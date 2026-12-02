@@ -237,6 +237,19 @@ def test_thinking_is_measured_but_hidden(client, echo_id):
     assert "캐릭터 설정과" not in done["content"]
 
 
+def test_thinking_text_is_streamed_and_saved(client, echo_id):
+    from app.providers.mock import THINKING
+
+    chat_id = new_chat(client, echo_id)["chat"]["id"]
+    events = send(client, chat_id, "/think 관측실 보여 줘")
+    streamed = "".join(d["delta"] for d in event(events, "thinking"))
+    assert streamed == "".join(THINKING)  # 띄엄띄엄 보내도 조각이 빠지거나 겹치지 않는다
+    done = event(events, "done")[0]["message"]
+    assert done["meta"]["thinking"]["text"] == streamed
+    saved = client.get(f"/api/chats/{chat_id}").json()["messages"][-1]
+    assert saved["meta"]["thinking"]["text"] == streamed  # 다시 열어도 사고 과정을 볼 수 있다
+
+
 def test_leaked_thinking_is_reset(client, echo_id):
     settings(client, output_buffer="none")
     chat_id = new_chat(client, echo_id)["chat"]["id"]

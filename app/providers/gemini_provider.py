@@ -99,8 +99,10 @@ class GeminiProvider(Provider):
             for m in req.history
         ]
         contents.append({"role": "user", "parts": [{"text": req.final_user}]})
-        return {"model": req.model, "contents": contents,
-                "config": self._config(system, req.max_tokens, req.temperature, req.options)}
+        cfg = self._config(system, req.max_tokens, req.temperature, req.options)
+        # 대화 턴에서는 사고 요약을 받아 화면의 '사고 과정'에 보여 준다(요약·검수 호출에는 붙이지 않는다)
+        cfg["thinking_config"] = {**cfg.get("thinking_config", {}), "include_thoughts": True}
+        return {"model": req.model, "contents": contents, "config": cfg}
 
     async def stream(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
         from google.genai import errors

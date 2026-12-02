@@ -168,6 +168,16 @@ def create_app(db_path: str | Path | None = None, seed: bool = True) -> FastAPI:
             },
         }
 
+    @app.get("/api/models/{provider}")
+    async def list_models(provider: str):
+        """로컬 서버(OpenAI 호환)에 설치된 모델 목록. 다른 제공사는 빈 목록이다."""
+        if provider != "openai_compat" or not config.available_providers().get(provider):
+            return {"models": []}
+        try:
+            return {"models": await get_provider(provider).list_models()}
+        except ProviderError as exc:
+            return {"models": [], "error": str(exc)}
+
     @app.put("/api/settings")
     async def put_settings(body: dict):
         current = get_settings()

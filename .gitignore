@@ -9,3 +9,7 @@ __pycache__/
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# exe 빌드 결과(packaging/build_exe.ps1)
+/build/
+/charchat-lab.exe

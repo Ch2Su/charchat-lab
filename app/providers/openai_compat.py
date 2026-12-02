@@ -157,6 +157,14 @@ class OpenAICompatProvider(Provider):
             max_retries=1,
         )
 
+    async def list_models(self) -> list[str]:
+        """서버에 있는 모델 이름(Ollama는 `ollama list`와 같다). 설정 화면의 모델 고르기에 쓴다."""
+        try:
+            page = await self.client.models.list()
+        except Exception as exc:
+            raise _friendly_error(exc) from exc
+        return sorted(model.id for model in page.data)
+
     def _messages(self, system: str, history: list[dict], final_user: str) -> list[dict]:
         messages = [{"role": "system", "content": system}]
         messages += [{"role": m["role"], "content": m["content"]} for m in history]

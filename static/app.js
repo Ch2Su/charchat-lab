@@ -474,6 +474,54 @@ function excludedText(meta) {
   return '빈 답변';
 }
 
+/* ── 사고 과정 ─────────────────────────────
+   답변 위에 접었다 펼 수 있는 칸. 스트리밍 중에는 펼쳐 두고 사고 조각을 그대로 이어 붙인다.
+   저장된 답변은 '사고 과정 펼치기' 토글(store: thoughtsOpen)에 따라 펼치거나 접어 둔다. */
+function thoughtElement(thinking, { live = false } = {}) {
+  const box = document.createElement('details');
+  box.className = `thought${live ? ' live' : ''}`;
+  box.open = live || store.get('thoughtsOpen', true);
+  box.innerHTML = `
+    <summary>
+      <span class="thought-label">${live ? '생각하는 중' : '사고 과정'}</span>
+      <span class="thought-stat"></span>
+    </summary>
+    <div class="thought-body"></div>`;
+  const body = box.querySelector('.thought-body');
+  if (thinking?.text) body.textContent = thinking.text;
+  else if (!live) {
+    body.classList.add('empty');
+    body.textContent = '이 제공사는 사고 내용을 보내지 않았어요. 분량과 시간만 쟀어요.';
+  }
+  if (thinking) updateThoughtStat(box, thinking);
+  return box;
+}
+
+function updateThoughtStat(box, thinking) {
+  box.querySelector('.thought-stat').textContent = thinkingText(thinking);
+}
+
+function appendThought(box, text, { replace = false } = {}) {
+  const body = box.querySelector('.thought-body');
+  const near = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+  if (replace) body.textContent = text;
+  else body.append(document.createTextNode(text));
+  if (near) body.scrollTop = body.scrollHeight;
+}
+
+function setThoughtsOpen(open) {
+  store.set('thoughtsOpen', open);
+  $$('.thought:not(.live)').forEach((box) => { box.open = open; });
+  renderThoughtToggle();
+}
+
+function renderThoughtToggle() {
+  const open = store.get('thoughtsOpen', true);
+  const button = $('#btn-thoughts');
+  button.setAttribute('aria-pressed', String(open));
+  button.textContent = open ? '사고 과정 접기' : '사고 과정 펼치기';
+}
+
 function messageElement(message, isLast) {
   const view = state.view;
   const el = document.createElement('article');
@@ -489,6 +537,9 @@ function messageElement(message, isLast) {
     </div>`;
   const tools = el.querySelector('.msg-tools');
   const meta = message.meta || {};
+  if (message.role === 'assistant' && meta.thinking) {
+    el.querySelector('.msg-body').before(thoughtElement(meta.thinking));
+  }
 
   if (message.sibling_count > 1) {
     const sib = document.createElement('span');
@@ -634,6 +685,14 @@ async function runStream(path, body, options = {}) {
       <div class="msg-tools"><span class="metric">답변을 기다리는 중</span></div>
     </div>`;
   const liveBody = live.querySelector('.msg-body');
+  let liveThought = null;
+  const thoughtBox = () => {
+    if (!liveThought) {
+      liveThought = thoughtElement(null, { live: true });
+      liveBody.before(liveThought);
+    }
+    return liveThought;
+  };
   let liveShown = false;
   const showLive = () => {
     if (!liveShown) {
@@ -659,18 +718,31 @@ async function runStream(path, body, options = {}) {
         scrollToBottom();
       },
       delta: (data) => {
+        if (!text && liveThought) {
+          // 사고가 끝나고 답변이 시작됐다. 펼침 상태는 사용자가 만진 그대로 둔다
+          liveThought.classList.remove('live');
+          liveThought.querySelector('.thought-label').textContent = '사고 과정';
+        }
         text += data.text;
         liveBody.innerHTML = rich(text);
         live.querySelector('.msg-tools').innerHTML = '';
         scrollToBottom(true);
       },
       thinking: (data) => {
+        showLive();
+        const box = thoughtBox();
+        updateThoughtStat(box, data);
+        if (data.delta) appendThought(box, data.delta);
         if (!text) live.querySelector('.msg-tools').innerHTML = `<span class="metric">생각하는 중 · ${thinkingText(data)}</span>`;
+        scrollToBottom(true);
       },
       reset: (data) => {
         text = '';
         liveBody.innerHTML = '';
-        live.querySelector('.msg-tools').innerHTML = `<span class="metric">답변에 섞여 나온 사고를 지웠어요 · ${thinkingText(data)}</span>`;
+        const box = thoughtBox();
+        updateThoughtStat(box, data);
+        appendThought(box, data.text || '', { replace: true });
+        live.querySelector('.msg-tools').innerHTML = `<span class="metric">답변에 섞여 나온 사고를 사고 과정으로 옮겼어요 · ${thinkingText(data)}</span>`;
       },
       retract: (data) => {
         text = data.text;
@@ -1500,7 +1572,7 @@ function settingField(key, settings, config) {
   if (key === 'model') {
     const provider = settings.provider;
     const value = settings.models?.[provider] || '';
-    return `<label class="field"><span>${info.label}</span><input name="model" value="${escapeHtml(value)}" placeholder="${escapeHtml(config.default_models[provider] || '모델 이름')}">${help}</label>`;
+    return `<label class="field"><span>${info.label}</span><input name="model" list="model-options" autocomplete="off" value="${escapeHtml(value)}" placeholder="${escapeHtml(config.default_models[provider] || '모델 이름')}"><datalist id="model-options"></datalist><span class="help" id="model-help">${escapeHtml(info.help)}</span></label>`;
   }
   const spec = config.spec[key];
   if (spec.type === 'text') {
@@ -1533,7 +1605,30 @@ function renderSettingsForm() {
     const provider = form.elements.provider.value;
     form.elements.model.value = settings.models?.[provider] || '';
     form.elements.model.placeholder = config.default_models[provider] || '모델 이름';
+    loadModelOptions(provider);
   });
+  loadModelOptions(settings.provider);
+}
+
+/* 로컬 서버(Ollama 등)에 설치된 모델을 모델 칸의 선택지로 채운다 */
+async function loadModelOptions(provider) {
+  const list = $('#model-options');
+  const help = $('#model-help');
+  if (!list) return;
+  list.innerHTML = '';
+  help.textContent = FIELD_INFO.model.help;
+  if (provider !== 'openai_compat') return;
+  help.textContent = '설치된 모델을 불러오는 중…';
+  try {
+    const data = await api(`/api/models/${provider}`);
+    if ($('#form-settings').elements.provider.value !== provider) return;
+    list.innerHTML = data.models.map((id) => `<option value="${escapeHtml(id)}"></option>`).join('');
+    help.textContent = data.error
+      ? data.error
+      : `설치된 모델 ${data.models.length}개. 칸을 비우고 누르면 목록이 나와요.`;
+  } catch (error) {
+    help.textContent = error.message;
+  }
 }
 
 function openSettings() {
@@ -1729,6 +1824,7 @@ function bindEvents() {
   $('#input-import').addEventListener('change', importCard);
   $('#btn-settings').addEventListener('click', openSettings);
   $('#chip-model').addEventListener('click', openSettings);
+  $('#btn-thoughts').addEventListener('click', () => setThoughtsOpen(!store.get('thoughtsOpen', true)));
   $('#form-chat').addEventListener('submit', submitNewChat);
   $('#form-settings').addEventListener('submit', submitSettings);
   $('#btn-settings-reset').addEventListener('click', resetSettings);
@@ -1755,6 +1851,7 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
+  renderThoughtToggle();
   setComposerBusy(false);
   try {
     state.config = await api('/api/config');
