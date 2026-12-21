@@ -15,6 +15,7 @@ import json
 import sqlite3
 import threading
 import time
+from array import array
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -124,6 +125,14 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
   created_at REAL NOT NULL,
   finished_at REAL
 )"""]),
+    # 3: 뜻으로 찾기(app/rag.py)의 벡터. 글 내용의 해시가 키라서 글을 고치면 저절로 새로 만든다. 지워도 다시 만들어진다.
+    (3, ["""CREATE TABLE embeddings(
+  model TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  vector BLOB NOT NULL,
+  created_at REAL NOT NULL,
+  PRIMARY KEY(model, hash)
+)"""]),
 ]
 
 CHARACTER_TEXT_FIELDS = (
@@ -220,6 +229,22 @@ class DB:
     def close(self) -> None:
         with self._lock:
             self.conn.close()
+
+    # ── 임베딩 ────────────────────────────────────
+    def get_embeddings(self, model: str, hashes: list[str]) -> dict[str, array]:
+        found, wanted = {}, list(dict.fromkeys(hashes))
+        for start in range(0, len(wanted), 500):  # SQLite의 매개변수 수 제한을 넘지 않게 나눈다
+            part = wanted[start:start + 500]
+            marks = ",".join("?" for _ in part)
+            for row in self.q(f"SELECT hash, vector FROM embeddings WHERE model=? AND hash IN ({marks})", (model, *part)):
+                found[row["hash"]] = array("f", row["vector"])
+        return found
+
+    def add_embeddings(self, model: str, vectors: dict[str, array]) -> None:
+        with self.tx():
+            for key, vector in vectors.items():
+                self.exec("INSERT OR REPLACE INTO embeddings(model, hash, vector, created_at) VALUES(?,?,?,?)",
+                          (model, key, vector.tobytes(), _now()))
 
     # ── 캐릭터 ────────────────────────────────────
     @staticmethod

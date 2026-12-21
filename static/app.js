@@ -55,6 +55,7 @@ const SETTING_GROUPS = [
   { title: '모델', fields: ['provider', 'model', 'run_label'] },
   { title: '창과 요약', fields: ['window_strategy', 'input_token_budget', 'summary_trigger_ratio', 'summary_keep_ratio'] },
   { title: '캐시와 로어북', fields: ['cache_mode', 'lore_scan_depth', 'lore_token_budget'] },
+  { title: '뜻으로 찾기(RAG)', fields: ['rag_mode', 'rag_min_score', 'rag_scene_min_score', 'rag_top_k', 'rag_token_budget'] },
   { title: '생성', fields: ['max_output_tokens', 'temperature'] },
   { title: '검수', fields: ['moderation_mode', 'moderation_backend', 'output_buffer'] },
 ];
@@ -83,6 +84,15 @@ const FIELD_INFO = {
   },
   lore_scan_depth: { label: '로어 스캔 범위', help: '최근 메시지 몇 개에서 키워드를 찾을지 정해요.' },
   lore_token_budget: { label: '로어 예산(토큰)', help: '넘치면 우선순위가 낮은 항목부터 빠져요.' },
+  rag_mode: {
+    label: '찾을 대상',
+    options: { off: '끄기: 키워드로만 찾기', lore: '로어', lore_memory: '로어 + 옛 장면(창 밖으로 밀려난 대화)' },
+    help: '키워드가 없어도 뜻이 가까우면 찾아요. Ollama의 임베딩 모델이 필요해요.',
+  },
+  rag_min_score: { label: '로어 최소 점수', help: '이보다 덜 비슷하면 넣지 않아요. 계측 패널의 후보 점수를 보고 맞추세요.', step: 0.01 },
+  rag_scene_min_score: { label: '옛 장면 최소 점수', help: '장면끼리는 배경이 비슷해 점수가 높게 나와서 로어보다 높게 잡아요.', step: 0.01 },
+  rag_top_k: { label: '최대 개수', help: '로어와 장면을 각각 몇 개까지 넣을지 정해요.' },
+  rag_token_budget: { label: '옛 장면 예산(토큰)', help: '뜻으로 찾은 로어는 로어 예산을 함께 써요.' },
   max_output_tokens: { label: '최대 출력 토큰', help: 'Claude와 Gemini는 사고 토큰용 여유분이 따로 더해져요.' },
   temperature: { label: 'temperature', help: '비우면 기본값이에요. 현행 Claude 모델은 이 값을 받지 않아서 보내지 않아요.', step: 0.05 },
   moderation_mode: { label: '검수 모드', options: { block: '막기', log: '기록만', off: '끄기' } },
@@ -96,7 +106,7 @@ const FIELD_INFO = {
 
 // 비교 표: 행을 나누는 실행 조건(서버의 GROUP_FIELDS)과, 조건 이름·값을 짧게 보여 줄 때 쓰는 표
 const GROUP_FIELDS = ['label', 'provider', 'model', 'strategy', 'cache_mode', 'input_token_budget',
-  'max_output_tokens', 'temperature', 'moderation_backend', 'output_buffer', 'options', 'prompt_version'];
+  'max_output_tokens', 'temperature', 'moderation_backend', 'output_buffer', 'options', 'rag', 'prompt_version'];
 const GROUP_FIELD_INFO_KEYS = { label: 'run_label', strategy: 'window_strategy' };
 const GROUP_VALUE_LABELS = {
   strategy: STRATEGY_LABELS,
@@ -995,7 +1005,9 @@ function turnHtml(meta, messageId, pending) {
   const lore = d.lore;
   const chips = [
     ...lore.constant.map((name) => `<span class="lore-chip" title="항상 들어가는 항목(고정 프롬프트)">${escapeHtml(name)} <small>항상</small></span>`),
-    ...lore.hits.map((hit) => `<span class="lore-chip hit" title="키워드 '${escapeHtml(hit.key)}'에 걸림">${escapeHtml(hit.name)} <small>${escapeHtml(hit.key)}</small></span>`),
+    ...lore.hits.map((hit) => (hit.score === undefined
+      ? `<span class="lore-chip hit" title="키워드 '${escapeHtml(hit.key)}'에 걸림">${escapeHtml(hit.name)} <small>${escapeHtml(hit.key)}</small></span>`
+      : `<span class="lore-chip hit found" title="키워드는 없지만 뜻이 가까워서 넣음">${escapeHtml(hit.name)} <small>뜻 ${hit.score.toFixed(2)}</small></span>`)),
     ...lore.dropped.map((hit) => `<span class="lore-chip dropped" title="예산 초과로 빠짐">${escapeHtml(hit.name)}</span>`),
   ];
   html += `
@@ -1004,6 +1016,7 @@ function turnHtml(meta, messageId, pending) {
       ${chips.length ? `<div class="lore-chips">${chips.join('')}</div>` : note('이번 턴에 들어간 로어가 없어요.')}
       ${lore.dropped.length ? note('줄 그은 항목은 로어 예산을 넘어서 빠졌어요.') : ''}
     </section>`;
+  if (d.rag) html += ragPanel(d.rag);
 
   if (run.provider) {
     const options = Object.entries(run.options || {}).map(([k, v]) => `${k} ${v ?? '기본'}`).join(', ');
@@ -1038,9 +1051,26 @@ function turnHtml(meta, messageId, pending) {
   return html;
 }
 
+/* 뜻으로 찾기의 후보와 점수. 넣지 않은 후보도 보여 줘서 최소 점수를 맞출 수 있게 한다 */
+function ragPanel(rag) {
+  const row = (label, item) => `<li class="${item.used ? 'used' : ''}"><b>${item.score.toFixed(2)}</b><span>${escapeHtml(label)}</span><small>${item.used ? '넣음' : '안 넣음'}</small></li>`;
+  const list = (title, items) => (items.length ? `<h4>${title}</h4><ul class="rag-list">${items.join('')}</ul>` : '');
+  const lore = rag.lore.map((item) => row(item.name, item));
+  const scenes = rag.scenes.map((item) => row(item.text, item));
+  return `
+    <section class="panel-block">
+      <h3>뜻으로 찾기 <span class="muted small-text">${escapeHtml(rag.model)} · ${ms(rag.ms)}</span></h3>
+      ${rag.error ? `<p class="panel-warn">${escapeHtml(rag.error)}</p>` : ''}
+      ${list('로어 후보', lore)}${list('옛 장면 후보', scenes)}
+      ${!rag.error && !lore.length && !scenes.length ? note('키워드로 못 찾은 로어나 창 밖의 대화가 없어서 찾을 것이 없었어요.') : ''}
+      ${lore.length || scenes.length ? note(`점수가 로어는 ${rag.min_score}, 옛 장면은 ${rag.scene_min_score} 이상인 것만, 정해 둔 개수와 예산 안에서 넣어요.`) : ''}
+    </section>`;
+}
+
 /* 실행 조건 하나를 '이름 값'으로. 옛 기록에 없는 값은 '기록 없음'으로 보여 준다 */
 function conditionText(field, value) {
   if (field === 'prompt_version') return value ? `프롬프트 ${value}` : '프롬프트 기록 없음';
+  if (field === 'rag') return `뜻으로 찾기 ${value ? value.replace('lore_memory', '로어+옛 장면').replace('lore', '로어') : '끔'}`;
   const name = FIELD_INFO[GROUP_FIELD_INFO_KEYS[field] || field]?.label || field;
   if (value === null || value === undefined) return `${name} ${field === 'temperature' ? '기본' : '기록 없음'}`;
   const text = GROUP_VALUE_LABELS[field]?.[value] ?? (typeof value === 'number' ? numberFormat.format(value) : value);

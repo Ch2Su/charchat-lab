@@ -4,6 +4,7 @@
 - 나머지는 최근 메시지 N개 + 이번 입력에서 키를 찾는다. 트리거된 항목은 매 턴
   바뀌므로 프롬프트 맨 뒤(마지막 사용자 메시지)에 둬서 앞부분 캐시를 깨지 않는다.
 - selective 항목은 keys 중 하나와 secondary_keys 중 하나가 함께 나와야 한다.
+- 뜻으로 찾기(rag.py)가 고른 항목은 키워드에 걸리지 않았어도 들어간다. 예산은 키워드로 걸린 항목이 먼저 쓴다.
 - 토큰 예산을 넘으면 priority가 낮은 항목부터 뺀다(V2 카드 규칙).
 """
 from __future__ import annotations
@@ -19,6 +20,11 @@ class LoreHit:
     entry: dict
     key: str
     tokens: int
+    score: float | None = None  # 뜻으로 찾은 항목의 점수. 키워드로 걸렸으면 None
+
+    def summary(self) -> dict:
+        found = {} if self.score is None else {"score": self.score}
+        return {"name": self.entry["name"], "key": self.key, "tokens": self.tokens, **found}
 
 
 @dataclass
@@ -30,8 +36,8 @@ class LoreSelection:
     def summary(self) -> dict:
         return {
             "constant": [e["name"] for e in self.constant],
-            "hits": [{"name": h.entry["name"], "key": h.key, "tokens": h.tokens} for h in self.hits],
-            "dropped": [{"name": h.entry["name"], "key": h.key, "tokens": h.tokens} for h in self.dropped],
+            "hits": [h.summary() for h in self.hits],
+            "dropped": [h.summary() for h in self.dropped],
             "tokens": sum(h.tokens for h in self.hits),
         }
 
@@ -55,7 +61,9 @@ def key_matches(key: str, text: str, case_sensitive: bool) -> bool:
     return key.lower() in text.lower()
 
 
-def select_lore(entries: list[dict], scan_text: str, token_budget: int) -> LoreSelection:
+def select_lore(entries: list[dict], scan_text: str, token_budget: int,
+                semantic: dict[int, float] | None = None) -> LoreSelection:
+    """semantic: 뜻으로 찾은 {로어 id: 점수}."""
     selection = LoreSelection()
     for entry in entries:
         if not entry.get("enabled", True):
@@ -66,6 +74,9 @@ def select_lore(entries: list[dict], scan_text: str, token_budget: int) -> LoreS
         case_sensitive = bool(entry.get("case_sensitive"))
         hit_key = next((k for k in entry.get("keys", []) if key_matches(k, scan_text, case_sensitive)), None)
         if hit_key is None:
+            score = (semantic or {}).get(entry.get("id"))
+            if score is not None:
+                selection.hits.append(LoreHit(entry, "", estimate_tokens(entry.get("content", "")), score))
             continue
         if entry.get("selective") and entry.get("secondary_keys"):
             if not any(key_matches(k, scan_text, case_sensitive) for k in entry["secondary_keys"]):
@@ -74,7 +85,8 @@ def select_lore(entries: list[dict], scan_text: str, token_budget: int) -> LoreS
 
     # 예산 적용: 우선순위가 높은 항목부터 채운다
     kept, used = [], 0
-    for hit in sorted(selection.hits, key=lambda h: (-h.entry.get("priority", 10), h.entry.get("insertion_order", 100))):
+    for hit in sorted(selection.hits, key=lambda h: (h.score is not None, -(h.score or 0), -h.entry.get("priority", 10),
+                                                     h.entry.get("insertion_order", 100))):
         if used + hit.tokens <= token_budget:
             kept.append(hit)
             used += hit.tokens

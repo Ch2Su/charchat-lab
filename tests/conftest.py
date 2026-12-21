@@ -14,6 +14,7 @@ os.environ.update({
     "PROVIDER": "mock",
     "MOCK_DELAY_SCALE": "0",
     "MOCK_SEED": "7",
+    "RAG_MODE": "off",  # .env에서 켜 두어도 테스트는 임베딩 서버를 부르지 않는다
 })
 for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_COMPAT_BASE_URL"):
     os.environ.pop(key, None)

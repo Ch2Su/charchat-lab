@@ -131,6 +131,14 @@ DEFAULT_MODELS = {
 SUMMARY_MODEL = env("SUMMARY_MODEL")
 MODERATION_MODEL = env("MODERATION_MODEL")
 
+# ── 뜻으로 찾기(RAG) ──────────────────────────────────
+# Ollama 주소. 비우면 대화용 주소에서 /v1을 뗀 값을 쓴다(그것도 없으면 Ollama 기본 주소)
+EMBED_BASE_URL = (env("EMBED_BASE_URL") or (OPENAI_COMPAT_BASE_URL or "http://localhost:11434")).rstrip("/").removesuffix("/v1")
+EMBED_MODEL = env("EMBED_MODEL", "bge-m3")
+EMBED_CPU = env_bool("EMBED_CPU", True)  # GPU를 쓰지 않는다. 대화 모델이 GPU 메모리를 거의 다 쓰기 때문이다
+EMBED_KEEP_ALIVE = env("EMBED_KEEP_ALIVE", "30m")
+EMBED_TIMEOUT = env_float("EMBED_TIMEOUT", 60.0)
+
 # ── mock 제공사 ───────────────────────────────────────
 MOCK_DELAY_SCALE = env_float("MOCK_DELAY_SCALE", 1.0)
 MOCK_CACHE_MIN_TOKENS = env_int("MOCK_CACHE_MIN_TOKENS", 512)
@@ -167,6 +175,13 @@ SETTINGS_SPEC: dict[str, dict] = {
     "cache_mode": {"type": "choice", "choices": ["explicit", "auto", "off"], "default": env("CACHE_MODE", "explicit")},
     "lore_scan_depth": {"type": "int", "min": 1, "max": 50, "default": env_int("LORE_SCAN_DEPTH", 4)},
     "lore_token_budget": {"type": "int", "min": 0, "max": 20000, "default": env_int("LORE_TOKEN_BUDGET", 400)},
+    # 뜻으로 찾기(app/rag.py)
+    "rag_mode": {"type": "choice", "choices": ["off", "lore", "lore_memory"], "default": env("RAG_MODE", "off")},
+    # 기본 점수는 bge-m3로 샘플 대화를 재서 정했다. 장면은 배경이 늘 비슷해 관련이 없어도 점수가 높게 나와서 기준도 더 높다
+    "rag_min_score": {"type": "float", "min": 0.0, "max": 1.0, "default": env_float("RAG_MIN_SCORE", 0.44)},
+    "rag_scene_min_score": {"type": "float", "min": 0.0, "max": 1.0, "default": env_float("RAG_SCENE_MIN_SCORE", 0.52)},
+    "rag_top_k": {"type": "int", "min": 1, "max": 10, "default": env_int("RAG_TOP_K", 2)},
+    "rag_token_budget": {"type": "int", "min": 0, "max": 20000, "default": env_int("RAG_TOKEN_BUDGET", 800)},
     "moderation_mode": {"type": "choice", "choices": ["block", "log", "off"], "default": env("MODERATION_MODE", "block")},
     "moderation_backend": {"type": "choice", "choices": ["rules", "llm"], "default": env("MODERATION_BACKEND", "rules")},
     "output_buffer": {"type": "choice", "choices": ["sentence", "none"], "default": env("OUTPUT_BUFFER", "sentence")},
