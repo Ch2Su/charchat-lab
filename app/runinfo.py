@@ -10,6 +10,7 @@ from __future__ import annotations
 from .config import Settings, provider_overrides
 from .prompt import prompts_fingerprint
 from .providers import Provider
+from .rag import run_condition
 
 
 def run_info(settings: Settings, provider: Provider) -> dict:
@@ -26,5 +27,6 @@ def run_info(settings: Settings, provider: Provider) -> dict:
         "moderation_backend": settings["moderation_backend"],
         "output_buffer": settings["output_buffer"],
         "options": provider.options(provider_overrides(settings, provider.name)),  # .env 값에 덮어쓰기를 얹은 제공사 옵션
+        "rag": run_condition(settings),
         "prompt_version": prompts_fingerprint(settings.get("prompt_overrides")),
     }

@@ -1,6 +1,6 @@
 """한 턴의 흐름을 조율한다.
 
-  입력 검수 → 프롬프트 조립 → 스트리밍(+출력 문장 버퍼 검수) → 사후 검수 → 저장 → 요약 예약
+  입력 검수 → 프롬프트 조립(+뜻으로 찾기) → 스트리밍(+출력 문장 버퍼 검수) → 사후 검수 → 저장 → 요약 예약
 
 결과는 SSE(Server-Sent Events) 문자열로 흘려보낸다.
   user     저장된 사용자 메시지
@@ -25,7 +25,7 @@ import time
 from contextlib import aclosing
 from typing import AsyncIterator, Callable
 
-from . import config, memory, moderation, pricing, quality
+from . import config, memory, moderation, pricing, quality, rag
 from .db import DB
 from .moderation import ModResult
 from .prompt import assemble, load_prompt, memo_markers, persona_name
@@ -49,7 +49,7 @@ THINKING_SSE_INTERVAL_MS = 300
 # 비교 탭에서 행을 나누는 실행 조건(meta.run의 키). moderation_mode는 비용·지연에 영향이 없어 뺐다.
 GROUP_FIELDS = ("label", "provider", "model", "strategy", "cache_mode", "input_token_budget",
                 "max_output_tokens", "temperature", "moderation_backend", "output_buffer",
-                "options", "prompt_version")
+                "options", "rag", "prompt_version")
 
 
 class TurnError(Exception):
@@ -224,6 +224,14 @@ class ChatService:
         prior = db.path_to(user_msg["id"])[:-1]
         summary = db.latest_summary_on_path(chat["id"], prior) if settings["window_strategy"] == "anchored" else None
         asm = assemble(character, chat, prior, user_msg["content"], settings, summary)
+        if settings["rag_mode"] != "off":
+            # 키워드로 못 찾은 로어와 창 밖의 옛 장면을 찾아서 넣고 다시 조립한다
+            selected = {h.entry["id"] for h in [*asm.lore.hits, *asm.lore.dropped]}
+            scenes = (rag.build_scenes(asm.outside, character["name"], persona_name(chat))
+                      if settings["rag_mode"] == "lore_memory" else [])
+            found = await rag.search(db, user_msg["content"], rag.lore_candidates(character["lore"], selected),
+                                     scenes, settings)
+            asm = assemble(character, chat, prior, user_msg["content"], settings, summary, found)
         model = settings.model
         req = ChatRequest(
             model=model,

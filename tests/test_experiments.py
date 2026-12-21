@@ -240,7 +240,7 @@ def test_export_csv_and_delete_keep_chats(client, echo_id):
 def test_running_rows_become_interrupted_on_startup(tmp_path):
     path = tmp_path / "restart.sqlite3"
     db = DB(path)
-    assert db.one("PRAGMA user_version")["user_version"] == 2  # 마이그레이션 버전 2: experiments 표
+    assert db.one("PRAGMA user_version")["user_version"] >= 2  # 마이그레이션 버전 2: experiments 표
     experiment_id = db.create_experiment("끊긴 실험", None, {"inputs": ["안녕"], "variants": []})
     db.close()
     app = create_app(path)

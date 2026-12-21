@@ -6,7 +6,7 @@
   system  [고정]  규칙 + 캐릭터 카드 + 페르소나 + 상시 로어 + 예시 대화   ← 거의 안 바뀜
           [요약]  지금까지의 줄거리                                       ← 가끔 바뀜
   messages        최근 대화(창)                                           ← 한 턴씩 늘어남
-                  마지막 사용자 메시지 = 입력 + 시스템 메모(로어·지시)   ← 매 턴 바뀜
+                  마지막 사용자 메시지 = 입력 + 시스템 메모(로어·옛 장면·지시)   ← 매 턴 바뀜
 
 창 전략
   full      : 전체 대화를 다 보낸다. 앞부분이 늘 같아 캐시는 잘 되지만 비용이 계속 커진다.
@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from . import config
 from .cards import apply_macros
 from .lore import LoreSelection, select_lore
+from .rag import Found
 from .tokens import MESSAGE_OVERHEAD, estimate_message, estimate_tokens
 
 DEFAULT_PERSONA = "지우"
@@ -84,6 +85,8 @@ class Assembled:
     est: dict
     window: dict
     warnings: list[str] = field(default_factory=list)
+    outside: list[Msg] = field(default_factory=list)  # 이번 요청에 원문이 들어가지 않은 옛 메시지
+    rag: dict | None = None
 
     def request_history(self) -> list[dict]:
         return [{"role": m.role, "content": m.content} for m in self.history]
@@ -103,6 +106,7 @@ class Assembled:
                 else None
             ),
             "warnings": self.warnings,
+            "rag": self.rag,
         }
 
 
@@ -138,18 +142,22 @@ def build_fixed(character: dict, user: str, persona_desc: str, constant: list[di
 
 
 def build_final_user(character: dict, user: str, user_input: str, selection: LoreSelection,
-                     prompts: dict | None = None) -> str:
+                     prompts: dict | None = None, scenes: list[dict] | None = None) -> str:
     char = character["name"]
     lore_text = ""
     if selection.hits:
         lines = "\n".join(f"- {h.entry['name']}: {h.entry['content'].strip()}" for h in selection.hits)
         lore_text = f"[참고 설정]\n{lines}\n\n"
+    lore_text = apply_macros(lore_text, char, user)
+    if scenes:  # 실제로 오간 대화라 매크로를 다시 풀지 않는다
+        blocks = "\n---\n".join(s["text"] for s in scenes)
+        lore_text += f"[떠오른 옛 장면]\n(지금 일이 아니라 이 대화에서 예전에 있었던 일이다. 필요할 때만 참고한다.)\n{blocks}\n\n"
     default_post = load_prompt("post_history.txt", prompts)
     custom_post = (character.get("post_history_instructions") or "").strip()
     instructions = custom_post.replace("{{original}}", default_post) if custom_post else default_post
     template = apply_macros(load_prompt("final_user.txt", prompts), char, user)
     return fill(template, {
-        "lore": apply_macros(lore_text, char, user),
+        "lore": lore_text,
         "instructions": apply_macros(f"[진행 지시]\n{instructions}", char, user),
         "input": user_input,
     }).strip()
@@ -169,8 +177,8 @@ def merge_consecutive(messages: list[Msg]) -> list[Msg]:
 
 
 def assemble(character: dict, chat: dict, prior: list[dict], user_input: str, settings: dict,
-             summary: dict | None) -> Assembled:
-    """prior: 이번 사용자 메시지 직전까지의 경로(루트부터)."""
+             summary: dict | None, found: Found | None = None) -> Assembled:
+    """prior: 이번 사용자 메시지 직전까지의 경로(루트부터). found: 뜻으로 찾은 로어와 옛 장면(rag.search)."""
     user = persona_name(chat)
     strategy = settings["window_strategy"]
     warnings: list[str] = []
@@ -197,12 +205,12 @@ def assemble(character: dict, chat: dict, prior: list[dict], user_input: str, se
     scan_depth = int(book.get("scan_depth") or settings["lore_scan_depth"])
     lore_budget = int(book.get("token_budget") or settings["lore_token_budget"])
     scan_text = "\n".join([m.content for m in eligible[-scan_depth:]] + [user_input])
-    selection = select_lore(character.get("lore", []), scan_text, lore_budget)
+    selection = select_lore(character.get("lore", []), scan_text, lore_budget, found.lore if found else None)
 
     prompts = settings.get("prompt_overrides")
     fixed = build_fixed(character, user, chat.get("persona_desc", ""), selection.constant, prompts)
     summary_block = f"## 지금까지의 줄거리\n{summary['content'].strip()}" if summary else None
-    final_user = build_final_user(character, user, user_input, selection, prompts)
+    final_user = build_final_user(character, user, user_input, selection, prompts, found.scenes if found else None)
 
     fixed_t = estimate_tokens(fixed)
     summary_t = estimate_tokens(summary_block) if summary_block else 0
@@ -224,6 +232,9 @@ def assemble(character: dict, chat: dict, prior: list[dict], user_input: str, se
         if used > history_budget:
             warnings.append("마지막 메시지 하나만으로도 대화 예산을 넘었습니다.")
     dropped = since[: len(since) - len(window)]
+    outside = eligible[: len(eligible) - len(window)]
+    if found and found.info.get("error"):
+        warnings.append(f"뜻으로 찾기를 건너뛰었어요. {found.info['error']}")
 
     window = merge_consecutive(window)
     # 직전 답변이 가려졌거나 실패해 사용자 메시지로 끝나면 이번 입력과 합친다
@@ -269,4 +280,6 @@ def assemble(character: dict, chat: dict, prior: list[dict], user_input: str, se
         est=est,
         window=window_info,
         warnings=warnings,
+        outside=outside,
+        rag=found.info if found else None,
     )
